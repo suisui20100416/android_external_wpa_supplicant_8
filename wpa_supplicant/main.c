@@ -311,8 +311,13 @@ int main(int argc, char *argv[])
 		if (wpa_s->global->p2p == NULL &&
 		    (wpa_s->drv_flags &
 		     WPA_DRIVER_FLAGS_DEDICATED_P2P_DEVICE) &&
-		    wpas_p2p_add_p2pdev_interface(wpa_s) < 0)
-			exitcode = -1;
+		    wpas_p2p_add_p2pdev_interface(wpa_s) < 0) {
+			/* Leadcore LC1860 (lte26007): keep supplicant alive even
+			 * if the dedicated P2P device cannot be created - STA
+			 * mode does not depend on it. */
+			wpa_printf(MSG_ERROR, "P2P: dedicated P2P device "
+				   "unavailable, continuing without it");
+		}
 #endif /* CONFIG_P2P */
 	}
 

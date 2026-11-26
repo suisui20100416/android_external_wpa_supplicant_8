@@ -4490,7 +4490,12 @@ static void wpa_driver_nl80211_deinit(struct i802_bss *bss)
 
 	eloop_cancel_timeout(wpa_driver_nl80211_scan_timeout, drv, drv->ctx);
 
-	(void) i802_set_iface_flags(bss, 0);
+	/* Leadcore LC1860 (lte26007): do NOT down the interface on deinit.
+	 * bcmdhd powers the chip off on ifdown (dhd_stop -> wl_android_wifi_off)
+	 * and the SDIO re-init after re-power times out (-35 ENOMEDIUM), so a
+	 * WiFi off/on toggle would never recover. Leave wlan0 UP; the driver's
+	 * idle mode handles power while supplicant is not running. */
+	/* (void) i802_set_iface_flags(bss, 0); */
 	if (drv->nlmode != NL80211_IFTYPE_P2P_DEVICE) {
 		wpa_driver_nl80211_set_mode(bss, NL80211_IFTYPE_STATION);
 		nl80211_mgmt_unsubscribe(bss, "deinit");

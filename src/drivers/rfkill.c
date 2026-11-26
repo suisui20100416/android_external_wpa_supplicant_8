@@ -8,12 +8,42 @@
 
 #include "includes.h"
 #include <fcntl.h>
+#include <stdio.h>
 
 #include "utils/common.h"
 #include "utils/eloop.h"
 #include "rfkill.h"
 
 #define RFKILL_EVENT_SIZE_V1 8
+
+/*
+ * Leadcore LC1860 (lte26007): bcmdhd 的 wlan rfkill 在驱动初始化时不带
+ * init_sw_state, 内核 rfkill 默认 blocked; 若用户空间 (init/netd) 的
+ * unblock 与 wpa_supplicant 启动存在竞态, rfkill_init 读到 soft blocked
+ * 后继续初始化, wlan0 UP 返回 ERFKILL(132) 直接 exit(255), WiFi 卡死.
+ * 这里读到 soft blocked 时由 supplicant 自己(以 root 运行)写 sysfs
+ * unblock, 彻底消除竞态.
+ */
+static void rfkill_try_unblock(unsigned int idx)
+{
+	char path[64];
+	int fd, ret, saved_errno;
+
+	snprintf(path, sizeof(path), "/sys/class/rfkill/rfkill%u/state", idx);
+	fd = open(path, O_WRONLY);
+	saved_errno = errno;
+	wpa_printf(MSG_ERROR, "rfkill: DBG try idx=%u fd=%d errno=%d", idx, fd,
+		   fd < 0 ? saved_errno : 0);
+	if (fd < 0)
+		return;
+	ret = write(fd, "0", 1);
+	close(fd);
+	if (ret == 1) {
+		wpa_printf(MSG_ERROR, "rfkill: unblocked idx=%u", idx);
+		usleep(50000); /* 让内核 rfkill/cfg80211 状态稳定后再继续 UP */
+	} else
+		wpa_printf(MSG_ERROR, "rfkill: failed to unblock idx=%u", idx);
+}
 
 struct rfkill_event {
 	u32 idx;
@@ -86,6 +116,7 @@ static void rfkill_receive(int sock, void *eloop_ctx, void *sock_ctx)
 		wpa_printf(MSG_INFO, "rfkill: WLAN unblocked");
 		new_blocked = 0;
 	}
+	rfkill_try_unblock(event.idx);
 
 	if (new_blocked != rfkill->blocked) {
 		rfkill->blocked = new_blocked;
@@ -150,6 +181,7 @@ struct rfkill_data * rfkill_init(struct rfkill_config *cfg)
 			wpa_printf(MSG_INFO, "rfkill: WLAN soft blocked");
 			rfkill->blocked = 1;
 		}
+		rfkill_try_unblock(event.idx);
 	}
 
 	eloop_register_read_sock(rfkill->fd, rfkill_receive, rfkill, NULL);

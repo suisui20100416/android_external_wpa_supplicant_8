@@ -10,10 +10,59 @@
 #include <sys/ioctl.h>
 #include <net/if.h>
 #include <net/if_arp.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#ifndef ERFKILL
+#define ERFKILL 132
+#endif
 
 #include "utils/common.h"
 #include "linux_ioctl.h"
 
+
+/*
+ * Leadcore lte26007: WiFi down/up 循环中 wlan rfkill 可能处于瞬态 blocked
+ * (wiphy/rfkill 重建), 接口 UP 返回 ERFKILL(132). 每次重试前重新 unblock
+ * 所有 type=wlan 的 rfkill.
+ */
+static void lc_unblock_wlan_rfkill(void)
+{
+	DIR *dir;
+	struct dirent *de;
+
+	dir = opendir("/sys/class/rfkill");
+	if (!dir)
+		return;
+	while ((de = readdir(dir)) != NULL) {
+		char type_path[128], state_path[128], type[16];
+		int tfd, sfd, n;
+
+		if (os_strncmp(de->d_name, "rfkill", 6) != 0)
+			continue;
+		snprintf(type_path, sizeof(type_path),
+			 "/sys/class/rfkill/%s/type", de->d_name);
+		snprintf(state_path, sizeof(state_path),
+			 "/sys/class/rfkill/%s/state", de->d_name);
+		tfd = open(type_path, O_RDONLY);
+		if (tfd < 0)
+			continue;
+		n = read(tfd, type, sizeof(type) - 1);
+		close(tfd);
+		if (n <= 0)
+			continue;
+		type[n] = '\0';
+		if (os_strncmp(type, "wlan", 4) != 0)
+			continue;
+		sfd = open(state_path, O_WRONLY);
+		if (sfd >= 0) {
+			write(sfd, "0", 1);
+			close(sfd);
+		}
+	}
+	closedir(dir);
+}
 
 int linux_set_iface_flags(int sock, const char *ifname, int dev_up)
 {
@@ -44,10 +93,42 @@ int linux_set_iface_flags(int sock, const char *ifname, int dev_up)
 	}
 
 	if (ioctl(sock, SIOCSIFFLAGS, &ifr) != 0) {
+		int saved_errno = errno;
+
+		if (dev_up && saved_errno == ERFKILL) {
+			int i;
+
+			for (i = 0; i < 10; i++) {
+				usleep(100000);
+				lc_unblock_wlan_rfkill();
+				if (ioctl(sock, SIOCSIFFLAGS, &ifr) == 0) {
+					wpa_printf(MSG_ERROR, "rfkill: "
+						   "ifflags UP retry %d ok",
+						   i + 1);
+					return 0;
+				}
+				if (errno != ERFKILL)
+					break;
+			}
+			errno = saved_errno;
+		}
+
 		ret = errno ? -errno : -999;
 		wpa_printf(MSG_ERROR, "Could not set interface %s flags (%s): "
 			   "%s",
 			   ifname, dev_up ? "UP" : "DOWN", strerror(errno));
+		{
+			FILE *f = fopen("/proc/self/status", "r");
+			if (f) {
+				char line[160];
+				while (fgets(line, sizeof(line), f)) {
+					if (strncmp(line, "Uid:", 4) == 0 ||
+					    strncmp(line, "CapEff:", 7) == 0)
+						wpa_printf(MSG_ERROR, "DBG %s", line);
+				}
+				fclose(f);
+			}
+		}
 		return ret;
 	}
 
